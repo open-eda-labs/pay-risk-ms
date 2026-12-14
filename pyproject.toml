@@ -1,0 +1,45 @@
+[project]
+name = "pay-risk-ms"
+version = "0.1.0"
+description = "Nota de risco de cada pagamento, por gRPC"
+readme = "README.md"
+authors = [
+    { name = "Claude", email = "noreply@anthropic.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "grpcio>=1.86.1",
+    "opentelemetry-api>=1.46.1",
+    "opentelemetry-distro>=0.67b1",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.46.1",
+    "opentelemetry-instrumentation-grpc>=0.67b1",
+    "psycopg[binary,pool]>=3.3.10",
+    "pydantic-settings>=2.16.4",
+    "yoyo-migrations>=9.0.0",
+]
+
+[project.scripts]
+pay-risk-ms = "pay_risk_ms:main"
+
+[build-system]
+requires = ["uv_build>=0.11.32,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "grpcio-tools>=1.86.1",
+    "opentelemetry-sdk>=1.46.1",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "testcontainers>=4.15.0",
+]
+
+[tool.pytest.ini_options]
+# Os testes do gRPC aio são todos async: sem isto, cada um precisaria de marcação.
+asyncio_mode = "auto"
+# Fixa o laço por teste: o padrão vai mudar e o plugin avisa a cada execução.
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+# Código gerado pelo grpcio-tools a partir de contract/proto; conferido por tests/test_generated.py.
+extend-exclude = ["src/pay_risk_ms/gen"]
