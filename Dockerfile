@@ -12,6 +12,5 @@ ENV PATH=/app/.venv/bin:$PATH \
     # Amostragem explícita (ADR-0017): segue a decisão de quem chama, o pay-command-ms.
     OTEL_TRACES_SAMPLER=parentbased_always_on
 USER nobody
-EXPOSE 50051
 # opentelemetry-instrument liga o trace do gRPC aio e o exportador OTLP pelas variáveis OTEL_*.
 CMD ["opentelemetry-instrument", "pay-risk-ms"]
