@@ -58,12 +58,11 @@ def spans():
     return exporter
 
 
-async def start(conninfo):
+async def start(conninfo, timeout):
     pool = AsyncConnectionPool(conninfo, open=False)
     await pool.open(wait=False)
     server = grpc.aio.server()
-    # 1 s nos testes: o prazo de produção (30 ms) faria o teste depender da máquina.
-    risk_pb2_grpc.add_RiskServiceServicer_to_server(RiskService(pool, 1.0), server)
+    risk_pb2_grpc.add_RiskServiceServicer_to_server(RiskService(pool, timeout), server)
     port = server.add_insecure_port("127.0.0.1:0")
     await server.start()
     return pool, server, grpc.aio.insecure_channel(f"127.0.0.1:{port}")
@@ -74,8 +73,9 @@ async def connect(spans):
     spans.clear()
     opened = []
 
-    async def factory(conninfo):
-        pool, server, channel = await start(conninfo)
+    # 1 s por padrão: o prazo de produção (30 ms) faria o teste depender da máquina.
+    async def factory(conninfo, timeout=1.0):
+        pool, server, channel = await start(conninfo, timeout)
         opened.append((pool, server, channel))
         return risk_pb2_grpc.RiskServiceStub(channel)
 
@@ -89,3 +89,12 @@ async def connect(spans):
 @pytest.fixture
 async def stub(connect, risk_url):
     return await connect(risk_url)
+
+
+@pytest.fixture
+def locked(admin_url, risk_url):
+    """Histórico travado por outra transação: toda consulta do Score espera."""
+    with psycopg.connect(admin_url) as conn:
+        conn.execute("LOCK TABLE risk.scored_payment IN ACCESS EXCLUSIVE MODE")
+        yield
+        conn.rollback()

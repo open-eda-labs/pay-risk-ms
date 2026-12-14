@@ -11,6 +11,10 @@ log = logging.getLogger(__name__)
 
 HIGH_AMOUNT_CENTS = 500_000
 ABOVE_HISTORY_FACTOR = 10
+# 30 ms: o cliente espera 50 ms; sobra tempo para responder degradado em vez de calar.
+LOOKUP_TIMEOUT = 0.03
+# Folga para montar e enviar a resposta antes do prazo do cliente.
+REPLY_MARGIN = 0.02
 
 # Grava este pagamento e lê o histórico anterior da conta numa ida só ao banco.
 HISTORY = """
@@ -56,8 +60,11 @@ class RiskService(risk_pb2_grpc.RiskServiceServicer):
                 grpc.StatusCode.INVALID_ARGUMENT,
                 "payment_id, account_id e amount_cents > 0 são obrigatórios",
             )
+        timeout = self.timeout
+        if (remaining := context.time_remaining()) is not None:
+            timeout = min(timeout, remaining - REPLY_MARGIN)
         try:
-            async with asyncio.timeout(self.timeout):
+            async with asyncio.timeout(timeout):
                 async with self.pool.connection() as conn:
                     cursor = await conn.execute(
                         HISTORY,

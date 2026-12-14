@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import signal
 from pathlib import Path
 
 import grpc
@@ -8,11 +9,16 @@ from pydantic_settings import BaseSettings
 from yoyo import get_backend, read_migrations
 
 from pay_risk_ms.gen.risk.v1 import risk_pb2_grpc
-from pay_risk_ms.service import RiskService
+from pay_risk_ms.service import LOOKUP_TIMEOUT, RiskService
 
 
 class Settings(BaseSettings):
     database_url: str
+    port: int = 50051
+
+
+# Termina as notas em voo, cada uma com até 50 ms; o Kubernetes espera 30 s antes do SIGKILL.
+STOP_GRACE = 5
 
 
 def migrate(url):
@@ -23,21 +29,26 @@ def migrate(url):
         backend.apply_migrations(backend.to_apply(migrations))
 
 
-async def serve(url):
+async def serve(url, port):
     # 2 quentes: abrir conexão na hora estoura os 50 ms do cliente. 8 cobre a janela de 32
     # comandos do pay-command-ms com consultas de cerca de 1 ms.
     async with AsyncConnectionPool(url, min_size=2, max_size=8) as pool:
         server = grpc.aio.server()
-        # 30 ms: o cliente espera 50 ms; sobra tempo para responder degradado em vez de calar.
-        risk_pb2_grpc.add_RiskServiceServicer_to_server(RiskService(pool, 0.03), server)
-        server.add_insecure_port("[::]:50051")
+        service = RiskService(pool, LOOKUP_TIMEOUT)
+        risk_pb2_grpc.add_RiskServiceServicer_to_server(service, server)
+        # Sem TLS nem autenticação, como o compose (decisão 4 do PROGRESSO.md do pay-platform):
+        # a autenticação por serviço entra em deploy/, na onda 2.
+        server.add_insecure_port(f"[::]:{port}")
         await server.start()
-        await server.wait_for_termination()
+        stopping = asyncio.Event()
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stopping.set)
+        await stopping.wait()
+        await server.stop(STOP_GRACE)
 
 
 def main():
     logging.basicConfig(level=logging.INFO)
-    url = Settings().database_url
+    settings = Settings()
     # Banco fora do ar ao subir: a migração falha, o processo sai e o Kubernetes tenta de novo.
-    migrate(url)
-    asyncio.run(serve(url))
+    migrate(settings.database_url)
+    asyncio.run(serve(settings.database_url, settings.port))

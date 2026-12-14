@@ -1,12 +1,19 @@
 import logging
+import os
+import signal
+import socket
+import subprocess
+import sys
 import uuid
+from pathlib import Path
 
 import grpc
 import pytest
 from conftest import as_role
 
+from pay_risk_ms.gen.risk.v1 import risk_pb2_grpc
 from pay_risk_ms.gen.risk.v1.risk_pb2 import ScoreRequest
-from pay_risk_ms.service import rate
+from pay_risk_ms.service import LOOKUP_TIMEOUT, rate
 
 
 def request(amount_cents, account_id=None, payment_id=None):
@@ -69,7 +76,8 @@ async def test_repeated_payment_is_not_its_own_history(stub):
     assert list(again.reasons) == ["COLD_START"]
 
 
-# Inalcançável (o pool espera até o prazo) e sem permissão de escrita (o banco responde erro).
+# Inalcançável (o pool espera até o prazo) e papel sem o esquema risk no search_path (o banco
+# responde UndefinedTable).
 FAILURES = ["postgresql://pay_risk@127.0.0.1:1/none", "pay_recon"]
 
 
@@ -98,3 +106,37 @@ async def test_request_fields_absent_from_logs(
     dumped = caplog.text + "".join(span.to_json() for span in finished)
     for marker in markers:
         assert marker not in dumped
+
+
+async def test_own_deadline_returns_degraded(connect, risk_url, locked):
+    stub = await connect(risk_url, LOOKUP_TIMEOUT)
+    response = await stub.Score(request(1_000), timeout=2)
+    assert response.degraded
+    assert list(response.reasons) == ["HISTORY_UNAVAILABLE"]
+
+
+async def test_client_deadline_shorter_than_own_returns_degraded(
+    connect, risk_url, locked
+):
+    stub = await connect(risk_url, 1.0)
+    response = await stub.Score(request(1_000), timeout=0.5)
+    assert response.degraded
+
+
+def test_sigterm_stops_gracefully(risk_url):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    proc = subprocess.Popen(
+        [Path(sys.executable).parent / "pay-risk-ms"],
+        env={**os.environ, "DATABASE_URL": risk_url, "PORT": str(port)},
+    )
+    try:
+        with grpc.insecure_channel(f"127.0.0.1:{port}") as channel:
+            grpc.channel_ready_future(channel).result(timeout=10)
+            stub = risk_pb2_grpc.RiskServiceStub(channel)
+            assert stub.Score(request(1_000), timeout=5).score == 400
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=10) == 0
+    finally:
+        proc.kill()
